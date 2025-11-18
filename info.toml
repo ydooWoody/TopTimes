@@ -1,0 +1,12 @@
+[meta]
+name = "Top Times"
+author = "ydooWoody"
+category = "Statistics"
+version = "1.0"
+siteid = -1
+description = "Track and display your top finish times per map with session tracking, delta comparisons, and detailed statistics. Features include: customizable display options, full finish history, and cross-compatibility with TrackMania Turbo and TM2/MP4. Automatically tracks finishes and provides insights like median, average, consistency (IQR), and rolling averages to help you improve your times."
+
+[game]
+min_game_version = "2019-11-19"
+max_game_version = "2019-11-19"
+
