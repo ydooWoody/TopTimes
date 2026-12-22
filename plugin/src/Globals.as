@@ -102,7 +102,7 @@ string GetCurrentTitleId() {
 string SanitizeForFile(const string &in s) {
     const string invalid = "\\/:*?\"<>|";
     string outStr = "";
-    for (uint i = 0; i < s.Length; i++) {
+    for (uint i = 0; i < uint(s.Length); i++) {
         string ch = s.SubStr(i, 1);
         bool bad = false;
         for (uint j = 0; j < uint(invalid.Length); j++) {

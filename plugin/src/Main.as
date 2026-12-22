@@ -39,6 +39,7 @@ void Render() {
 
 
 void Main() {
+    RememberDebugToggles();
     // One-time startup init
     // First migrate folders to PluginStorage if needed (runs for both Turbo and MP4)
     MigrateFoldersToPluginStorage();

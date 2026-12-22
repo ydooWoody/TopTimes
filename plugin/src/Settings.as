@@ -56,7 +56,7 @@ bool S_ShowMedianStat = true;
 [Setting category="Stats Footer" name="Show Average"]
 bool S_ShowAverageStat = true;
 
-[Setting category="Stats Footer" name="Show Consistency (IQR)"]
+[Setting category="Stats Footer" name="Show Consistency (IQR)" description="Interquartile range of logged session times. Lower is more consistent. Requires four finishes."]
 bool S_ShowConsistencyStat = true;
 
 [Setting category="Stats Footer" name="Show Duplicate Count"]
@@ -73,9 +73,11 @@ uint S_RollingAverageWindow = 5;
 enum DeltaMode {
     Off = 0,
     ToTopTime = 1,
-    ToTargetTime = 2,
-    ToPersonalBest = 3,
-    ToSessionPace = 4
+    ToPersonalBest = 2,
+    ToTargetTime = 3,
+    ToMedian = 4,
+    ToAverage = 5,
+    ToSessionPace = 6
 }
 
 [Setting category="Delta" name="Delta Display Mode"]
@@ -95,6 +97,9 @@ bool S_HistoryOnlyCurrentSession = false;
 [Setting category="History" name="History window max entries (0 = all)" min=0 max=500]
 uint S_HistoryMaxEntries = 0;
 
+[Setting category="History" name="Display 12-hour time format (AM/PM)" description="If enabled, history timestamps will show in 12-hour format with AM/PM. Storage remains 24-hour format."]
+bool S_History12HourFormat = false;
+
 
 // ----- DEBUG -----
 [Setting category="Debug" name="Show Debug Window"]
@@ -112,16 +117,42 @@ bool S_DebugRemoveImportedTrigger = false;
 [Setting category="Debug" name="Clear current map history (toggle to run)" description="Deletes the history file for the currently loaded map and clears all in-memory state. Toggle Off→On to execute."]
 bool S_DebugClearMapHistoryTrigger = false;
 
+[Setting category="Debug" name="Delete most recent finish from history (toggle to run)" description="Removes the most recently added entry from the current map's history. Toggle Off→On to execute."]
+bool S_DebugDeleteMostRecentHistoryTrigger = false;
+
 // ----- EXPERIMENTAL -----
 [Setting category="Experimental" name="Store ALL finishes to history" description="Warning: this creates very large files over time."]
 bool S_ExperimentalStoreAll = false;
 
 // ----- INTERNAL HELPERS -----
+bool g_PreviousDebugDeletePBTrigger = false;
+bool g_PreviousDebugRemoveImportedTrigger = false;
+bool g_PreviousDebugClearMapHistoryTrigger = false;
+bool g_PreviousDebugDeleteMostRecentHistoryTrigger = false;
+
+bool g_DebugTogglesReady = false;
+
+// Settings can be restored with a toggle still on. Only a new rising edge is a command.
+void RememberDebugToggles() {
+    g_DebugTogglesReady = true;
+    g_PreviousDebugDeletePBTrigger = S_DebugDeletePBTrigger;
+    g_PreviousDebugRemoveImportedTrigger = S_DebugRemoveImportedTrigger;
+    g_PreviousDebugClearMapHistoryTrigger = S_DebugClearMapHistoryTrigger;
+    g_PreviousDebugDeleteMostRecentHistoryTrigger = S_DebugDeleteMostRecentHistoryTrigger;
+}
+
 void OnSettingsChanged() {
+    if (!g_DebugTogglesReady) return;
+    // PB retrieval belongs to map changes. A slider drag can fire this callback every frame.
+    bool runDebugDeletePBTrigger = S_DebugDeletePBTrigger && !g_PreviousDebugDeletePBTrigger;
+    bool runDebugRemoveImportedTrigger = S_DebugRemoveImportedTrigger && !g_PreviousDebugRemoveImportedTrigger;
+    bool runDebugClearMapHistoryTrigger = S_DebugClearMapHistoryTrigger && !g_PreviousDebugClearMapHistoryTrigger;
+    bool runDebugDeleteMostRecentHistoryTrigger = S_DebugDeleteMostRecentHistoryTrigger && !g_PreviousDebugDeleteMostRecentHistoryTrigger;
+    RememberDebugToggles();
     RefreshThemeColors();
 
     // Debug: delete PB by rank when the trigger is turned on
-    if (S_DebugDeletePBTrigger && g_State.mapUid != "") {
+    if (runDebugDeletePBTrigger && g_State.mapUid != "") {
         DeletePBByIndexForCurrentMap(S_DebugDeletePBIndex);
 
         // Optional: log something so you know it fired
@@ -129,34 +160,33 @@ void OnSettingsChanged() {
             "[DebugDelete] Deleted PB rank " + S_DebugDeletePBIndex
             + " on map " + g_State.mapUid
         );
-
-        // Leave the trigger ON and let the user toggle it back OFF manually.
-        // (Toggling Off→On again will fire another delete.)
     }
 
     // Debug: remove imported times when the trigger is turned on
-    if (S_DebugRemoveImportedTrigger) {
+    if (runDebugRemoveImportedTrigger) {
         RemoveImportedTimesFromCurrentMap();
 
         g_State.debugLog.InsertLast(
             "[DebugRemoveImported] Removed imported times from all maps in storage folder"
         );
-
-        // Leave the trigger ON and let the user toggle it back OFF manually.
     }
 
     // Debug: clear current map history when the trigger is turned on
-    if (S_DebugClearMapHistoryTrigger && g_State.mapUid != "") {
+    if (runDebugClearMapHistoryTrigger && g_State.mapUid != "") {
         ClearCurrentMapHistoryFile();
 
         g_State.debugLog.InsertLast(
             "[DebugClearHistory] Cleared history for map " + g_State.mapUid
         );
-
-        // Leave the trigger ON and let the user toggle it back OFF manually.
     }
 
-    if (g_State.mapUid != "")
-        RefreshPersonalBestForCurrentMap();
-}
+    // Debug: delete most recent finish from history when the trigger is turned on
+    if (runDebugDeleteMostRecentHistoryTrigger && g_State.mapUid != "") {
+        DeleteMostRecentHistoryEntry(g_State.mapUid);
 
+        g_State.debugLog.InsertLast(
+            "[DebugDeleteRecent] Deleted most recent finish from history for map " + g_State.mapUid
+        );
+    }
+
+}

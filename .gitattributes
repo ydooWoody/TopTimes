@@ -1,0 +1,6 @@
+*.as text eol=lf
+*.toml text eol=lf
+*.cjs text eol=lf
+*.ps1 text eol=crlf
+*.md text eol=lf
+*.op binary

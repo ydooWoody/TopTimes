@@ -1,7 +1,6 @@
 // State.as
 // --------
-// Holds all shared runtime state: map info, top times, session tracking,
-// UI state, and cached personal best.
+// Holds all shared runtime state: map info, top times, session tracking, UI state, and cached personal best.
 
 class PluginState {
     // Current map EdChallengeId
@@ -12,6 +11,9 @@ class PluginState {
 
     // Times that entered the top list during the current session
     uint[] sessionTopTimes;
+
+    // All times logged to history during the current session (cached for performance)
+    uint[] sessionAllTimes;
 
     // Latest known personal best pulled from the game
     bool hasPersonalBest = false;
@@ -71,4 +73,3 @@ void ConsiderPersonalBest(uint time) {
         g_State.personalBestTime = time;
     g_State.hasPersonalBest = true;
 }
-

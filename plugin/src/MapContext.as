@@ -1,12 +1,11 @@
 // Manages map transitions: saves the outgoing map, loads the new one,
 // resets sessions, and refreshes PBs.
 void UpdateMapContext() {
-    // 1) Figure out what map we’re on right now (Turbo/MP4 safe)
+    // 1) Figure out what map we’re on right now
     string newUid = GetCurrentMapUid();
 
     // 2) No valid map loaded
     if (newUid == "") {
-        // Only save if we previously *had* a map
         if (g_State.mapUid != "") {
             SaveTopTimes();
             Log("Map cleared; previous map saved and state reset.");
@@ -16,6 +15,7 @@ void UpdateMapContext() {
         g_State.mapUid = "";
         g_State.topTimes.Resize(0);
         g_State.sessionTopTimes.Resize(0);
+        g_State.sessionAllTimes.Resize(0);
         g_LastFinishTimeThisSession = MAX_UINT;
         ResetPersonalBest();
         return;
