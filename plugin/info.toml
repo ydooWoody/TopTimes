@@ -2,7 +2,7 @@
 name = "Top Times"
 author = "ydooWoody"
 category = "Statistics"
-version = "1.1"
+version = "1.2"
 description = "Track your fastest finishes, compare session pace and browse map history in Trackmania Turbo and TrackMania 2."
 
 [script]

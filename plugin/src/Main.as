@@ -14,36 +14,42 @@
 // =============================================================
 
 // MAIN LOOP
+bool g_Ready = false;
+
 void Render() {
-    if (!S_Enabled) return;
+    if (!g_Ready || !S_Enabled) return;
 
     UpdateMapContext();
     if (g_State.mapUid == "") return;
-
-    bool hiddenForLogic = ShouldHideUI() && !S_RunWhenHidden;
-
-    if (!hiddenForLogic) {
+    bool hidden = ShouldHideUI();
+    if (!hidden || S_RunWhenHidden) {
         uint ft;
         if (TryGetFinishTime(ft))
             OnFinishDetected(ft);
     }
+#if MP4
+    else {
+        g_State.runFinished = false;
+    }
+#elif TURBO
+    ProcessTurboPersonalBestFetch();
+#endif
 
+    if (hidden) return;
     RenderMainWindow();
     RenderDebugWindow();
     RenderHistoryWindow();
-
-#if TURBO
-    ProcessTurboPersonalBestFetch();
-#endif
 }
-
 
 void Main() {
     RememberDebugToggles();
-    // One-time startup init
-    // First migrate folders to PluginStorage if needed (runs for both Turbo and MP4)
-    MigrateFoldersToPluginStorage();
-    EnsureStorageFolder();
-    MigrateLegacyTopTimesFiles();
+    try {
+        MigrateFoldersToPluginStorage();
+        EnsureStorageFolder();
+        MigrateLegacyTopTimesFiles();
+    } catch {
+        warn("[TopTimes] Storage setup was interrupted. Check the current and legacy storage folders.");
+    }
     LoadUIState();
+    g_Ready = true;
 }

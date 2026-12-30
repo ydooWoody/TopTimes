@@ -2,7 +2,6 @@
 // Settings for TopTimes plugin.
 // Everything here is user-configurable from Openplanet settings.
 // ========================================================
-int g_DebugDeletePBIndex = 1;
 
 // ----- BASIC TOGGLES -----
 [Setting category="General" name="Plugin Enabled"]
@@ -111,7 +110,7 @@ uint S_DebugDeletePBIndex = 1;
 [Setting category="Debug" name="Delete selected PB on current map (toggle to run)" description="Set PB rank above, then toggle this from Off→On to delete that PB from both Main and History."]
 bool S_DebugDeletePBTrigger = false;
 
-[Setting category="Debug" name="Remove imported times (toggle to run)" description="Removes all times tagged 'import' from all maps in the storage folder (both history and top times). Toggle Off→On to execute. May take several runs to clear."]
+[Setting category="Debug" name="Remove imported times (toggle to run)" description="Removes all times tagged 'import' from all maps in the storage folder (both history and top times). Toggle Off→On to start. Disable the plugin to stop."]
 bool S_DebugRemoveImportedTrigger = false;
 
 [Setting category="Debug" name="Clear current map history (toggle to run)" description="Deletes the history file for the currently loaded map and clears all in-memory state. Toggle Off→On to execute."]
@@ -149,44 +148,20 @@ void OnSettingsChanged() {
     bool runDebugClearMapHistoryTrigger = S_DebugClearMapHistoryTrigger && !g_PreviousDebugClearMapHistoryTrigger;
     bool runDebugDeleteMostRecentHistoryTrigger = S_DebugDeleteMostRecentHistoryTrigger && !g_PreviousDebugDeleteMostRecentHistoryTrigger;
     RememberDebugToggles();
-    RefreshThemeColors();
-
-    // Debug: delete PB by rank when the trigger is turned on
-    if (runDebugDeletePBTrigger && g_State.mapUid != "") {
-        DeletePBByIndexForCurrentMap(S_DebugDeletePBIndex);
-
-        // Optional: log something so you know it fired
-        g_State.debugLog.InsertLast(
-            "[DebugDelete] Deleted PB rank " + S_DebugDeletePBIndex
-            + " on map " + g_State.mapUid
-        );
+    g_DisplayDirty = true;
+    if (!S_Enabled) {
+        g_CancelImportCleanup = true;
+        CancelPersonalBestFetch();
+#if MP4
+        g_State.runFinished = false;
+#endif
+        return;
     }
-
-    // Debug: remove imported times when the trigger is turned on
-    if (runDebugRemoveImportedTrigger) {
-        RemoveImportedTimesFromCurrentMap();
-
-        g_State.debugLog.InsertLast(
-            "[DebugRemoveImported] Removed imported times from all maps in storage folder"
-        );
-    }
-
-    // Debug: clear current map history when the trigger is turned on
-    if (runDebugClearMapHistoryTrigger && g_State.mapUid != "") {
-        ClearCurrentMapHistoryFile();
-
-        g_State.debugLog.InsertLast(
-            "[DebugClearHistory] Cleared history for map " + g_State.mapUid
-        );
-    }
-
-    // Debug: delete most recent finish from history when the trigger is turned on
-    if (runDebugDeleteMostRecentHistoryTrigger && g_State.mapUid != "") {
-        DeleteMostRecentHistoryEntry(g_State.mapUid);
-
-        g_State.debugLog.InsertLast(
-            "[DebugDeleteRecent] Deleted most recent finish from history for map " + g_State.mapUid
-        );
-    }
-
+    if (!g_Ready) return;
+    if (runDebugRemoveImportedTrigger) StartImportCleanup();
+    if (!runDebugDeletePBTrigger && !runDebugClearMapHistoryTrigger && !runDebugDeleteMostRecentHistoryTrigger) return;
+    if (g_State.mapUid == "" || g_State.mapUid != GetCurrentMapUid()) return;
+    if (runDebugDeletePBTrigger) DeletePBByIndexForCurrentMap(S_DebugDeletePBIndex);
+    if (runDebugClearMapHistoryTrigger) ClearCurrentMapHistoryFile();
+    if (runDebugDeleteMostRecentHistoryTrigger) DeleteMostRecentHistoryEntry(g_State.mapUid);
 }

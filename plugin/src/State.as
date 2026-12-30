@@ -9,8 +9,8 @@ class PluginState {
     // Top-times list (1–50 best)
     uint[] topTimes;
 
-    // Times that entered the top list during the current session
-    uint[] sessionTopTimes;
+    bool storageError = false;
+    uint gameBest = MAX_UINT;
 
     // All times logged to history during the current session (cached for performance)
     uint[] sessionAllTimes;
@@ -32,12 +32,13 @@ class PluginState {
 
 #if MP4
     bool runFinished = false;
+    uint64 replayDeadline = 0;
 #endif
 
     // Window states
     bool windowPosInitialized = false;
     vec2 windowPos;
-    vec2 windowSize;
+    bool hasWindowPos = false;
 
     // Debug
     string[] debugLog;
@@ -51,25 +52,23 @@ class PluginState {
 
 PluginState g_State;
 
-// Reset the cached PB (used when changing/clearing maps).
+// Game PBs may arrive after a faster local run. Keep the two sources separate.
+void RecomputePersonalBest() {
+    uint best = g_State.gameBest;
+    if (g_State.topTimes.Length > 0 && g_State.topTimes[0] < best)
+        best = g_State.topTimes[0];
+    g_State.personalBestTime = best;
+    g_State.hasPersonalBest = best != MAX_UINT;
+    g_DisplayDirty = true;
+}
+
 void ResetPersonalBest() {
-    g_State.personalBestTime = MAX_UINT;
-    g_State.hasPersonalBest = false;
+    g_State.gameBest = MAX_UINT;
+    RecomputePersonalBest();
 }
 
-// Set PB to a specific time (ignored for invalid values).
-void SetPersonalBestTime(uint time) {
-    if (time == 0 || time == MAX_UINT)
-        return;
-    g_State.personalBestTime = time;
-    g_State.hasPersonalBest = true;
-}
-
-// Update PB only if the new time is better.
-void ConsiderPersonalBest(uint time) {
-    if (time == 0 || time == MAX_UINT)
-        return;
-    if (!g_State.hasPersonalBest || time < g_State.personalBestTime)
-        g_State.personalBestTime = time;
-    g_State.hasPersonalBest = true;
+void AcceptGameBest(uint time) {
+    if (time == 0 || time == MAX_UINT) return;
+    g_State.gameBest = time;
+    RecomputePersonalBest();
 }

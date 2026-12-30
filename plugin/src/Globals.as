@@ -18,7 +18,7 @@ CTrackManiaPlayer@ GetPlayer() {
     if (app is null) return null;
 
     auto pg = app.CurrentPlayground;
-    if (pg is null || pg.GameTerminals.Length == 0) return null;
+    if (pg is null || pg.GameTerminals.Length == 0 || pg.GameTerminals[0] is null) return null;
 
     return cast<CTrackManiaPlayer>(pg.GameTerminals[0].ControlledPlayer);
 }
@@ -47,7 +47,7 @@ uint GetSessionPersonalBest() {
     if (app is null || app.CurrentPlayground is null) return MAX_UINT;
 
     auto terminals = app.CurrentPlayground.GameTerminals;
-    if (terminals.Length == 0 || terminals[0].GUIPlayer is null) return MAX_UINT;
+    if (terminals.Length == 0 || terminals[0] is null || terminals[0].GUIPlayer is null) return MAX_UINT;
 
     CTrackManiaPlayer@ player = cast<CTrackManiaPlayer>(terminals[0].GUIPlayer);
     if (player is null || player.Score is null) return MAX_UINT;
@@ -97,31 +97,6 @@ string GetCurrentTitleId() {
 #else
     return "";
 #endif
-}
-
-string SanitizeForFile(const string &in s) {
-    const string invalid = "\\/:*?\"<>|";
-    string outStr = "";
-    for (uint i = 0; i < uint(s.Length); i++) {
-        string ch = s.SubStr(i, 1);
-        bool bad = false;
-        for (uint j = 0; j < uint(invalid.Length); j++) {
-            if (ch == invalid.SubStr(j, 1)) {
-                bad = true;
-                break;
-            }
-        }
-        outStr += (bad ? "_" : ch);
-    }
-    return outStr;
-}
-
-string GetHistoryKeyForCurrentMap() {
-    string name = GetCurrentMapName();
-    string title = GetCurrentTitleId();
-    if (name == "" && title == "")
-        return g_State.mapUid;
-    return SanitizeForFile(name) + "@" + SanitizeForFile(title);
 }
 
 // Returns best-effort author identifier (login is safest across engines).

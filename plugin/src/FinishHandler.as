@@ -1,54 +1,36 @@
-// Finish detection handler: updates deltas, top list, history, stats.
-
-// Tracks previous finish time within the current session.
-uint g_LastFinishTimeThisSession = MAX_UINT;
-
+// Both lists share a file. Commit once, then publish the successful change.
 void OnFinishDetected(uint time) {
-    LogFinish(time);
+    if (time == 0 || time == MAX_UINT || g_State.mapUid == "") return;
+    if (!S_ExperimentalStoreAll && g_State.topTimes.Length == MAX_TOP_N
+        && time >= g_State.topTimes[MAX_TOP_N - 1]) return;
 
-    // Compute deltas (local)
-    uint deltaBest = 0;
-    int  deltaPrev = 0;
+    Json::Value@ root = ReadMap(g_State.mapUid);
+    uint[] times;
+    if (!ReadTimes(root, times)) {
+        ReportStorageError();
+        return;
+    }
 
-    if (g_State.topTimes.Length > 0)
-        deltaBest = time - g_State.topTimes[0];
-
-    if (g_LastFinishTimeThisSession != MAX_UINT)
-        deltaPrev = int(time) - int(g_LastFinishTimeThisSession);
-
-    g_LastFinishTimeThisSession = time;
-
-    // Top list insertion / stats bookkeeping
-    uint oldBottom = 0;
-    if (g_State.topTimes.Length >= MAX_TOP_N)
-        oldBottom = g_State.topTimes[g_State.topTimes.Length - 1];
-
-    bool added = AddFinishToTopList(time);
+    bool added = times.Length < MAX_TOP_N || time < times[MAX_TOP_N - 1];
     if (added) {
-        // remember this time as a "session top time"
-        g_State.sessionTopTimes.InsertLast(time);
-
-        uint idx = FindIndexOf(time);
-        if (idx < MAX_TOP_N)
-            LogAdded(time, idx);
-
-        if (g_State.topTimes.Length >= MAX_TOP_N && time < oldBottom)
-            Log("Pushed out slowest time: " + FormatTime(oldBottom));
-
-        SaveTopTimes();
-        ConsiderPersonalBest(time);
-    } else {
-        LogIgnored(time);
+        times.InsertLast(time);
+        times.SortAsc();
+        if (times.Length > MAX_TOP_N) times.Resize(MAX_TOP_N);
+        WriteTimes(root, times);
+    } else if (!S_ExperimentalStoreAll) {
+        ApplyTimes(times);
+        return;
     }
 
-    // HISTORY LOGGING:
-    // - Always log entries that made Top list
-    // - Additionally log ALL finishes when experimental is on
-    if (added || S_ExperimentalStoreAll) {
-        // Advance session counter only when we actually log to history
-        AdvanceSessionRunCounter();
-        AppendToHistory(time);
-        // Cache this time in sessionAllTimes for performance (used by IQR and rolling average)
-        g_State.sessionAllTimes.InsertLast(time);
+    if (!root.HasKey("history")) root["history"] = Json::Array();
+    Json::Value@ entry = MakeFinishEntry(time);
+    root["history"].Add(entry);
+    if (!WriteMap(g_State.mapUid, root)) {
+        ReportStorageError();
+        return;
     }
+    g_State.sessionRunCounter++;
+    ApplyTimes(times);
+    PublishFinish(root, entry, time);
+    Log("Logged session finish " + g_State.sessionRunCounter + ".");
 }

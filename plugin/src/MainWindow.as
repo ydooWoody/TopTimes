@@ -1,415 +1,257 @@
-// Main window rendering for the TopTimes overlay.
-
-// ----- UI STATE PERSISTENCE -----
+// UI position is captured once on release, outside the window's Begin/End pair.
 string GetUIStatePath() {
     return IO::FromDataFolder(STORAGE_DIR + "\\_ui.json");
 }
 
-// Load persisted window position if available.
-void LoadUIState() {
-    string path = GetUIStatePath();
-    if (!IO::FileExists(path)) return;
+bool g_PositionWritable = true;
 
-    Json::Value root = Json::FromFile(path);
-    if (root.HasKey("mainX") && root.HasKey("mainY")) {
-        float x = float(root["mainX"]);
-        float y = float(root["mainY"]);
-        g_State.windowPos = vec2(x, y);
-        g_State.windowPosInitialized = false; // next frame sets position.
+void LoadUIState() {
+    try {
+        string path = GetUIStatePath();
+        if (!IO::FileExists(path)) return;
+        Json::Value@ root = Json::FromFile(path);
+        if (root is null || root.GetType() != Json::Type::Object) {
+            g_PositionWritable = false;
+            return;
+        }
+        Json::Value@ x = root.Get("mainX");
+        Json::Value@ y = root.Get("mainY");
+        if (x is null || y is null || x.GetType() != Json::Type::Number || y.GetType() != Json::Type::Number) return;
+        g_State.windowPos = vec2(float(x), float(y));
+        g_State.hasWindowPos = true;
+    } catch {
+        g_PositionWritable = false;
     }
 }
 
-// Save the current window position.
-void SaveUIState() {
-    Json::Value root = Json::Object();
-    root["mainX"] = g_State.windowPos.x;
-    root["mainY"] = g_State.windowPos.y;
-    Json::ToFile(GetUIStatePath(), root);
+void SaveUIState(const vec2 &in pos) {
+    if (!g_PositionWritable) return;
+    if (g_State.hasWindowPos && pos.x == g_State.windowPos.x && pos.y == g_State.windowPos.y) return;
+    try {
+        Json::Value root = Json::Object();
+        root["mainX"] = pos.x;
+        root["mainY"] = pos.y;
+        Json::ToFile(GetUIStatePath(), root);
+        g_State.windowPos = pos;
+        g_State.hasWindowPos = true;
+    } catch {
+        g_PositionWritable = false;
+        warn("[TopTimes] Window position could not be saved.");
+    }
 }
 
 bool ShouldHideUI() {
     return (S_HideWithGame && !UI::IsGameUIVisible())
-        || (S_HideWithOP   && !UI::IsOverlayShown());
+        || (S_HideWithOP && !UI::IsOverlayShown());
 }
+
+// Reuse formatted output until the underlying records, game PB or settings change.
+class DisplayRows {
+    string[] ranks;
+    string[] times;
+    string[] deltas;
+    string[] footer;
+    string pb;
+    string comparison;
+}
+
+DisplayRows g_Display;
+bool g_DisplayDirty = true;
 
 void RenderMainWindow() {
     if (!S_ShowMainWindow) return;
-    if (!S_Enabled) return;
-
-    if (ShouldHideUI())
-        return;
-
-    // Position restore
-    if (S_KeepWindowPosition && !g_State.windowPosInitialized && g_State.windowPos.x != 0.0f && g_State.windowPos.y != 0.0f) {
-        UI::SetNextWindowPos(int(g_State.windowPos.x), int(g_State.windowPos.y));
+    if (g_DisplayDirty) {
+        BuildDisplay(g_Display);
+        g_DisplayDirty = false;
+    }
+    if (S_KeepWindowPosition && !g_State.windowPosInitialized) {
+        if (g_State.hasWindowPos)
+            UI::SetNextWindowPos(int(g_State.windowPos.x), int(g_State.windowPos.y));
         g_State.windowPosInitialized = true;
     }
 
     if (!UI::Begin("Top Times", S_ShowMainWindow,
-        UI::WindowFlags::NoCollapse
-        | UI::WindowFlags::AlwaysAutoResize
-    )) {
+        UI::WindowFlags::NoCollapse | UI::WindowFlags::AlwaysAutoResize)) {
         UI::End();
         return;
     }
 
-    // Track and persist position
-    if (S_KeepWindowPosition) {
-        g_State.windowPos = UI::GetWindowPos();
-        SaveUIState();
-    }
+    if (g_State.storageError) UI::Text("\\$F94Check map storage. Records may be incomplete.");
+    if (g_Display.pb != "") UI::Text(g_Display.pb);
+    DrawTopTimesTable(g_Display);
+    if (g_Display.footer.Length > 0) UI::Separator();
+    for (uint i = 0; i < g_Display.footer.Length; i++)
+        UI::Text(g_Display.footer[i]);
 
-    DrawPersonalBestHeader();
-    DisplayRows rows;
-    rows.Build();
-    DrawTopTimesTable(rows);
-    DrawStatsFooter(rows);
-
+    bool save = S_KeepWindowPosition && !UI::IsMouseDown();
+    vec2 pos;
+    if (save) pos = UI::GetWindowPos();
     UI::End();
-}
-
-// One read-only view of the sorted leaderboard per frame. Never resize stored times.
-class DisplayRows {
-    uint limit;
-    uint[] times;
-    uint[] ranks;
-    uint[] counts;
-    uint duplicates = 0;
-
-    void Build() {
-        limit = S_DisplayTopN;
-        if (limit < 1) limit = 1;
-        if (limit > MAX_TOP_N) limit = MAX_TOP_N;
-
-        uint rank = 0;
-        for (uint i = 0; i < g_State.topTimes.Length; i++) {
-            uint time = g_State.topTimes[i];
-            if (time == 0) continue;
-            if (S_HideOldSessionPBs && !WasTimeFromCurrentSession(time)) continue;
-
-            uint n = times.Length;
-            bool repeatTime = n > 0 && times[n - 1] == time;
-            // Include the full multiplicity of the last displayed group.
-            if (repeatTime && S_CondenseDuplicateTimes) {
-                counts[n - 1]++;
-                duplicates++;
-            } else {
-                if (n >= limit) break;
-                if (repeatTime) duplicates++;
-                times.InsertLast(time);
-                ranks.InsertLast(rank);
-                counts.InsertLast(1);
-            }
-            rank++;
-        }
-    }
+    if (save) SaveUIState(pos);
 }
 
 void DrawTopTimesTable(const DisplayRows &in rows) {
-    if (!UI::BeginTable("TT_Table", 3)) return;
-
-    for (uint i = 0; i < rows.times.Length; i++) {
-        uint time = rows.times[i];
-        uint rank = rows.ranks[i];
+    bool deltas = S_DeltaMode != DeltaMode::Off;
+    if (!UI::BeginTable("TT_Table", deltas ? 3 : 2, UI::TableFlags::RowBg | UI::TableFlags::SizingFixedFit)) return;
+    UI::TableSetupColumn("Rank");
+    UI::TableSetupColumn("Time");
+    if (deltas) UI::TableSetupColumn(rows.comparison);
+    UI::TableHeadersRow();
+    for (uint i = 0; i < rows.ranks.Length; i++) {
         UI::TableNextRow();
         UI::TableSetColumnIndex(0);
-        string rankLabel = FormatRankLabel(rank, S_RankTemplate);
-        string color = "";
-        if (S_EnableRankColors) color = GetRankColor(rank);
-        if (color.Length > 0) rankLabel = color + rankLabel + "\\$z";
-        UI::Text(rankLabel);
-
+        UI::Text(rows.ranks[i]);
         UI::TableSetColumnIndex(1);
-        string timeStr = FormatTime(time);
-        if (rows.counts[i] > 1) timeStr += " [x" + rows.counts[i] + "]";
-        if (S_EnableSessionHighlight && WasTimeFromCurrentSession(time)) timeStr += "*";
-        if (color.Length > 0) timeStr = color + timeStr + "\\$z";
-        UI::Text(timeStr);
-
-        UI::TableSetColumnIndex(2);
-        UI::Text(GetDeltaString(rank, time, rows.times));
-    }
-
-    uint filled = rows.times.Length;
-    uint nextRank = 0;
-    if (filled > 0) nextRank = rows.ranks[filled - 1] + rows.counts[filled - 1];
-    for (uint i = filled; i < rows.limit; i++) {
-        UI::TableNextRow();
-        UI::TableSetColumnIndex(0);
-        UI::Text(FormatRankLabel(nextRank, S_RankTemplate));
-        UI::TableSetColumnIndex(1);
-        UI::Text("--.--.---");
-        nextRank++;
-        UI::TableSetColumnIndex(2);
-        UI::Text("");
+        if (i < rows.times.Length) {
+            UI::Text(rows.times[i]);
+            if (S_EnableSessionHighlight && UI::IsItemHovered())
+                UI::SetTooltip("* marks a time logged this session.");
+        } else {
+            UI::TextDisabled("--.--.---");
+        }
+        if (deltas && i < rows.deltas.Length) {
+            UI::TableSetColumnIndex(2);
+            UI::Text(rows.deltas[i]);
+        }
     }
     UI::EndTable();
 }
 
-// Shows a PB header above the table when enabled and a PB is known.
-void DrawPersonalBestHeader() {
-    if (!S_ShowPersonalBestHeader)
-        return;
-    if (!g_State.hasPersonalBest || g_State.personalBestTime == MAX_UINT)
-        return;
-
-    string label = "Personal Best: " + FormatTime(g_State.personalBestTime);
-    UI::Text(label);
+uint RollingWindow() {
+    if (S_RollingAverageWindow < 2) return 2;
+    if (S_RollingAverageWindow > 10) return 10;
+    return S_RollingAverageWindow;
 }
 
+uint CalculateRollingAverage() {
+    uint n = g_State.sessionAllTimes.Length;
+    if (n == 0) return 0;
+    uint count = RollingWindow();
+    if (count > n) count = n;
+    uint64 sum = 0;
+    for (uint i = n - count; i < n; i++)
+        sum += g_State.sessionAllTimes[i];
+    return uint(sum / count);
+}
 
-// Calculates the delta value for a given time (used by both table rows and stats).
-int CalculateDeltaForTime(uint time, const uint[] &in visibleTimes) {
-    if (S_DeltaMode == DeltaMode::Off)
-        return 0;
-
-    int delta = 0;
-
+uint DeltaReference(DisplayRows &inout rows, uint median, uint average, uint pace) {
+    rows.comparison = "";
     if (S_DeltaMode == DeltaMode::ToTopTime) {
-        if (g_State.topTimes.Length == 0) return 0;
-        delta = int(time) - int(g_State.topTimes[0]);
-    } else if (S_DeltaMode == DeltaMode::ToTargetTime) {
-        uint target = ParseTimeToMs(S_TargetTimeStr);
-        if (target == 0) return 0;
-        delta = int(time) - int(target);
+        rows.comparison = "vs #1";
+        if (g_State.topTimes.Length > 0) return g_State.topTimes[0];
     } else if (S_DeltaMode == DeltaMode::ToPersonalBest) {
-        if (!g_State.hasPersonalBest || g_State.personalBestTime == MAX_UINT)
-            return 0;
-        delta = int(time) - int(g_State.personalBestTime);
-    } else if (S_DeltaMode == DeltaMode::ToSessionPace) {
-        float rolling = CalculateRollingAverage();
-        if (rolling < 0.0f) return 0;
-        delta = int(time) - int(uint(rolling));
-    } else if (S_DeltaMode == DeltaMode::ToAverage) {
-        uint average = GetAverage(visibleTimes);
-        if (average == 0) return 0;
-        delta = int(time) - int(average);
+        rows.comparison = "vs PB";
+        if (g_State.hasPersonalBest) return g_State.personalBestTime;
+    } else if (S_DeltaMode == DeltaMode::ToTargetTime) {
+        rows.comparison = "vs target";
+        return ParseTimeToMs(S_TargetTimeStr);
     } else if (S_DeltaMode == DeltaMode::ToMedian) {
-        uint median = GetMedian(visibleTimes);
-        if (median == 0) return 0;
-        delta = int(time) - int(median);
-    } else {
-        return 0;
+        rows.comparison = "vs median";
+        return median;
+    } else if (S_DeltaMode == DeltaMode::ToAverage) {
+        rows.comparison = "vs avg";
+        return average;
+    } else if (S_DeltaMode == DeltaMode::ToSessionPace) {
+        rows.comparison = "vs pace";
+        return pace;
+    }
+    return 0;
+}
+
+string DeltaLabel(uint time, uint reference, uint rank) {
+    if (reference == 0 || reference == MAX_UINT) return "";
+    if (S_DeltaMode == DeltaMode::ToTopTime && rank == 0 && time == reference) return "";
+    int delta = int(time) - int(reference);
+    string label = FormatDelta(delta);
+    if (delta > 0) return "\\$F66" + label + "\\$z";
+    if (delta < 0) return "\\$5BF" + label + "\\$z";
+    return label;
+}
+
+void BuildDisplay(DisplayRows &inout rows) {
+    rows.ranks.Resize(0);
+    rows.times.Resize(0);
+    rows.deltas.Resize(0);
+    rows.footer.Resize(0);
+    rows.pb = "";
+    if (S_ShowPersonalBestHeader && g_State.hasPersonalBest)
+        rows.pb = "Personal Best: " + FormatTime(g_State.personalBestTime);
+
+    uint limit = S_DisplayTopN;
+    if (limit < 1) limit = 1;
+    if (limit > MAX_TOP_N) limit = MAX_TOP_N;
+
+    uint[] visible;
+    uint[] counts;
+    bool[] recent;
+    uint duplicates = 0;
+    for (uint i = 0; i < g_State.topTimes.Length; i++) {
+        uint time = g_State.topTimes[i];
+        if (time == 0 || time == MAX_UINT) continue;
+        bool current = (S_HideOldSessionPBs || S_EnableSessionHighlight)
+            && g_State.sessionAllTimes.Find(time) >= 0;
+        if (S_HideOldSessionPBs && !current) continue;
+        uint n = visible.Length;
+        bool repeatTime = n > 0 && visible[n - 1] == time;
+        if (repeatTime && S_CondenseDuplicateTimes) {
+            counts[n - 1]++;
+            duplicates++;
+        } else {
+            if (n >= limit) break;
+            if (repeatTime) duplicates++;
+            visible.InsertLast(time);
+            counts.InsertLast(1);
+            recent.InsertLast(current);
+        }
     }
 
-    return delta;
-}
-
-// Builds the delta string (color-coded) for a table row.
-string GetDeltaString(uint index, uint time, const uint[] &in visibleTimes) {
-    if (S_DeltaMode == DeltaMode::Off)
-        return "";
-
-    // Best time has no delta when comparing to top time
-    if (S_DeltaMode == DeltaMode::ToTopTime && index == 0)
-        return "";
-
-    // Check if we have valid reference before calculating
-    if (S_DeltaMode == DeltaMode::ToTopTime && g_State.topTimes.Length == 0)
-        return "";
-    if (S_DeltaMode == DeltaMode::ToTargetTime && ParseTimeToMs(S_TargetTimeStr) == 0)
-        return "";
-    if (S_DeltaMode == DeltaMode::ToPersonalBest && (!g_State.hasPersonalBest || g_State.personalBestTime == MAX_UINT))
-        return "";
-    if (S_DeltaMode == DeltaMode::ToSessionPace && CalculateRollingAverage() < 0.0f)
-        return "";
-    if (S_DeltaMode == DeltaMode::ToAverage && visibleTimes.Length == 0)
-        return "";
-    if (S_DeltaMode == DeltaMode::ToMedian && visibleTimes.Length == 0)
-        return "";
-
-    int delta = CalculateDeltaForTime(time, visibleTimes);
-    string baseStr = FormatDelta(delta); // "+00:31.245" / "-00:00.052"
-
-    if (delta > 0) {
-        // slower than ref -> red
-        return "\\$f00" + baseStr + "\\$z";
-    } else if (delta < 0) {
-        // faster than ref -> blue
-        return "\\$39F" + baseStr + "\\$z";
-    } else {
-        // equal -> neutral
-        return baseStr;
+    uint median = GetMedian(visible);
+    uint average = GetAverage(visible);
+    uint pace = CalculateRollingAverage();
+    uint reference = DeltaReference(rows, median, average, pace);
+    if (S_DeltaMode == DeltaMode::ToTargetTime && reference == 0)
+        rows.footer.InsertLast("Set a target time in Delta settings.");
+    uint rank = 0;
+    for (uint i = 0; i < limit; i++) {
+        string label = FormatRankLabel(rank, S_RankTemplate);
+        if (i >= visible.Length) {
+            rows.ranks.InsertLast(label);
+            rank++;
+            continue;
+        }
+        string timeStr = FormatTime(visible[i]);
+        if (counts[i] > 1) timeStr += " [x" + counts[i] + "]";
+        if (S_EnableSessionHighlight && recent[i]) timeStr += "*";
+        string color = S_EnableRankColors ? GetRankColor(rank) : "";
+        rows.ranks.InsertLast(color == "" ? label : color + label + "\\$z");
+        rows.times.InsertLast(color == "" ? timeStr : color + timeStr + "\\$z");
+        rows.deltas.InsertLast(DeltaLabel(visible[i], reference, rank));
+        rank += counts[i];
     }
+
+    if (S_ShowMedianStat) rows.footer.InsertLast("Median: " + (median == 0 ? "--" : FormatTime(median)));
+    if (S_ShowAverageStat) rows.footer.InsertLast("Average: " + (average == 0 ? "--" : FormatTime(average)));
+    if (S_ShowConsistencyStat) {
+        string result = "--";
+        if (g_State.sessionAllTimes.Length >= 4) {
+            uint[] sorted = g_State.sessionAllTimes;
+            sorted.SortAsc();
+            uint iqr = GetConsistencyIQR(sorted);
+            result = GetIQRColor(iqr, GetMedian(sorted)) + FormatTime(iqr) + "\\$z";
+        }
+        rows.footer.InsertLast("Consistency (IQR): " + result);
+    }
+    if (S_ShowRollingAverageStat)
+        rows.footer.InsertLast("Rolling Avg (" + RollingWindow() + "): " + (pace == 0 ? "--" : FormatTime(pace)));
+    if (S_ShowDuplicatesStat) rows.footer.InsertLast("Duplicates: " + tostring(duplicates));
 }
 
-// Gets all times from the current session.
-// Returns cached sessionAllTimes array (updated on each finish).
-// This avoids loading history JSON every frame for performance.
-uint[] GetCurrentSessionTimes() {
-    return g_State.sessionAllTimes;
-}
-
-// Returns a color code for IQR based on consistency (gradient from green to red).
-// Lower IQR relative to median = better consistency = greener.
-// Higher IQR relative to median = worse consistency = redder.
 string GetIQRColor(uint iqr, uint median) {
     if (median == 0) return "";
-
-    // Calculate IQR as percentage of median
-    float iqrPercent = (float(iqr) / float(median)) * 100.0f;
-
-    // Define thresholds for color gradient:
-    // < 1% = excellent (green)
-    // 1-2% = good (yellow-green)
-    // 2-3% = okay (yellow)
-    // 3-5% = poor (orange)
-    // > 5% = bad (red)
-
-    string color = "";
-
-    if (iqrPercent < 1.0f) {
-        // Excellent consistency - bright green
-        color = "\\$0F0";
-    } else if (iqrPercent < 2.0f) {
-        // Good consistency - yellow-green
-        // Interpolate between green (0F0) and yellow (FF0)
-        float t = (iqrPercent - 1.0f) / 1.0f; // 0 to 1
-        uint r = uint(0 + t * 15); // 0 -> F
-        uint g = uint(15); // F stays constant
-        uint b = uint(0);
-        color = "\\$" + HexDigit(r) + HexDigit(g) + HexDigit(b);
-    } else if (iqrPercent < 3.0f) {
-        // Okay consistency - yellow
-        color = "\\$FF0";
-    } else if (iqrPercent < 5.0f) {
-        // Poor consistency - orange
-        // Interpolate between yellow (FF0) and red (F00)
-        float t = (iqrPercent - 3.0f) / 2.0f; // 0 to 1
-        uint r = uint(15); // F stays constant
-        uint g = uint(15 - t * 15); // F -> 0
-        uint b = uint(0);
-        color = "\\$" + HexDigit(r) + HexDigit(g) + HexDigit(b);
-    } else {
-        // Bad consistency - red
-        color = "\\$F00";
-    }
-
-    return color;
-}
-
-// Helper to convert 0-15 to hex digit
-string HexDigit(uint n) {
-    if (n < 10) return tostring(n);
-    if (n == 10) return "A";
-    if (n == 11) return "B";
-    if (n == 12) return "C";
-    if (n == 13) return "D";
-    if (n == 14) return "E";
-    return "F";
-}
-
-
-// Helper to know whether a time was earned during the current session.
-// Checks both sessionTopTimes and sessionAllTimes (all times logged in current session).
-bool WasTimeFromCurrentSession(uint time) {
-    // First check if it's in the current session's top times (fast path)
-    for (uint i = 0; i < g_State.sessionTopTimes.Length; i++) {
-        if (g_State.sessionTopTimes[i] == time)
-            return true;
-    }
-
-    // Also check sessionAllTimes - this includes all times logged to history in current session
-    // This handles cases where a time was logged but didn't make the top list
-    for (uint i = 0; i < g_State.sessionAllTimes.Length; i++) {
-        if (g_State.sessionAllTimes[i] == time)
-            return true;
-    }
-
-    // If not in either session array, it's from a previous session
-    // (times from previous sessions that are still in topTimes won't be in either array)
-    return false;
-}
-
-// Draws the stats footer (median/average/consistency/rolling average/dupes).
-void DrawStatsFooter(const DisplayRows &in rows) {
-    bool showMedian = S_ShowMedianStat;
-    bool showAverage = S_ShowAverageStat;
-    bool showConsistency = S_ShowConsistencyStat;
-    bool showDuplicates = S_ShowDuplicatesStat;
-    bool showRollingAvg = S_ShowRollingAverageStat;
-
-    if (!showMedian && !showAverage && !showConsistency && !showDuplicates && !showRollingAvg)
-        return;
-
-    if (rows.times.Length == 0) {
-        if (showMedian) UI::Text("Median: --");
-        if (showAverage) UI::Text("Average: --");
-        if (showConsistency) UI::Text("Consistency (IQR): --");
-        if (showDuplicates) UI::Text("Duplicates: 0");
-        return;
-    }
-
-    if (showMedian) {
-        uint median = GetMedian(rows.times);
-        UI::Text("Median: " + FormatTime(median));
-    }
-
-    if (showAverage) {
-        uint average = GetAverage(rows.times);
-        UI::Text("Average: " + FormatTime(average));
-    }
-
-    if (showConsistency) {
-        // Use session runs for IQR calculation
-        uint[] sessionTimes = GetCurrentSessionTimes();
-        uint iqr = 0;
-        string iqrStr = "Consistency (IQR): --";
-
-        if (sessionTimes.Length >= 4) {
-            // Sort session times for IQR calculation
-            sessionTimes.SortAsc();
-            iqr = GetConsistencyIQR(sessionTimes);
-            iqrStr = "Consistency (IQR): " + FormatTime(iqr);
-
-            // Colorize IQR based on consistency (lower IQR relative to median = better)
-            uint median = GetMedian(sessionTimes);
-            if (median > 0) {
-                string color = GetIQRColor(iqr, median);
-                if (color.Length > 0) {
-                    iqrStr = "Consistency (IQR): " + color + FormatTime(iqr) + "\\$z";
-                }
-            }
-        }
-
-        UI::Text(iqrStr);
-    }
-
-    if (showRollingAvg) {
-        float rolling = CalculateRollingAverage();
-        if (rolling >= 0.0f)
-            UI::Text("Rolling Avg (" + S_RollingAverageWindow + "): " + FormatTime(uint(rolling)));
-        else
-            UI::Text("Rolling Avg (" + S_RollingAverageWindow + "): --.--.---");
-    }
-
-    if (showDuplicates) {
-        uint dupes = rows.duplicates;
-        UI::Text("Duplicates: " + tostring(dupes));
-    }
-}
-
-// Rolling average of the most recent finishes based on the configured window.
-// Uses current session times (same source as IQR).
-float CalculateRollingAverage() {
-    uint[] sessionTimes = GetCurrentSessionTimes();
-
-    if (sessionTimes.Length == 0)
-        return -1.0f;
-
-    uint window = S_RollingAverageWindow;
-    if (window < 2) window = 2;
-    if (window > 10) window = 10;
-
-    // Get the most recent N times
-    // Times from GetCurrentSessionTimes are in chronological order (oldest to newest from history)
-    // So we want the last N entries
-    uint count = sessionTimes.Length >= window ? window : sessionTimes.Length;
-    uint sum = 0;
-    uint startIdx = sessionTimes.Length >= count ? sessionTimes.Length - count : 0;
-    for (uint i = startIdx; i < sessionTimes.Length; i++) {
-        sum += sessionTimes[i];
-    }
-
-    return float(sum) / float(count);
+    float percent = 100.0f * float(iqr) / float(median);
+    if (percent < 1.0f) return "\\$5E8";
+    if (percent < 2.0f) return "\\$BD6";
+    if (percent < 3.0f) return "\\$FD5";
+    if (percent < 5.0f) return "\\$FA5";
+    return "\\$F66";
 }

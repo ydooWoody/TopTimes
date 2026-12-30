@@ -1,67 +1,67 @@
-// Central finish detection – returns true exactly once per real finish.
+// Both games expose BeforeStart=0, Running=1, Finished=2, Eliminated=3.
+// Only Turbo reads the checkpoint clock directly. MP4 needs the replay.
 bool TryGetFinishTime(uint &out finishTime) {
-#if TURBO
-    auto app = GetGameApp();
-    if (app is null) return false;
-
     auto player = GetPlayer();
-    if (player is null) {
-        g_State.alreadyAdded = false;
-        return false;
-    }
-
-    // Turbo: RaceState 0=driving, 1=start, 2=finish
-    if (player.RaceState == 2) {
-        uint ft = player.CurCheckpointRaceTime;
-        if (ft != 0
-            && ft != MAX_UINT
-            && ft != g_State.lastProcessedFinishTime
-            && !g_State.alreadyAdded)
-        {
-            finishTime = ft;
-            g_State.lastProcessedFinishTime = ft;
-            g_State.alreadyAdded = true;
-            return true;
-        }
-    } else if (player.RaceState == 1) {
-        // A different run may finish in exactly the same time.
+#if TURBO
+    if (player is null) return false;
+    if (player.RaceState == 1) {
         g_State.lastProcessedFinishTime = 0;
         g_State.alreadyAdded = false;
     }
-
-    return false;
-
+    if (player.RaceState != 2 || g_State.alreadyAdded) return false;
+    uint time = player.CurCheckpointRaceTime;
+    if (time == 0 || time == MAX_UINT || time == g_State.lastProcessedFinishTime) return false;
+    g_State.lastProcessedFinishTime = time;
 #elif MP4
     auto app = GetGameApp();
-    if (app is null) return false;
-
-    auto pg = app.CurrentPlayground;
-    auto player = GetPlayer();
-
-    if (pg is null || player is null) {
+    if (app is null || app.CurrentPlayground is null) {
+        g_State.runFinished = false;
+        return false;
+    }
+    // The terminal may briefly lose its player while a replay is being created.
+    if (player is null) return false;
+    if (player.RaceState == 1 || player.RaceState == 3) {
         g_State.alreadyAdded = false;
         g_State.runFinished = false;
         return false;
     }
-
-    if (player.RaceState == 1)
-        g_State.alreadyAdded = false;
-
-    if (player.RaceState == 2)
+    if (g_State.alreadyAdded) return false;
+    if (player.RaceState == 2) {
         g_State.runFinished = true;
-
-    // The replay may still be loading on the first frame after a finish.
-    if (player.RaceState != 0 || g_State.alreadyAdded || !g_State.runFinished)
+        g_State.replayDeadline = Time::Now + 5000;
         return false;
-    auto replay = pg.PrevReplayRecord;
-    if (replay is null || replay.Ghosts.Length == 0 || replay.Ghosts[0] is null)
+    }
+    if (!g_State.runFinished || player.RaceState != 0) return false;
+    if (Time::Now >= g_State.replayDeadline) {
+        g_State.runFinished = false;
         return false;
-    uint time = replay.Ghosts[0].RaceTime;
-    if (time == MAX_UINT || time == 0) return false;
+    }
 
-    finishTime = time;
-    g_State.alreadyAdded = true;
+    auto replay = app.CurrentPlayground.PrevReplayRecord;
+    if (replay is null || replay.Ghosts.Length == 0) return false;
+    if (replay.Challenge !is null && replay.Challenge.EdChallengeId != ""
+        && replay.Challenge.EdChallengeId != g_State.mapUid) return false;
+
+    // Multiple ghosts can include opponents. Only accept an identified local
+    // ghost in that case. Single-player replays can omit the login entirely.
+    string localLogin = "";
+    auto network = cast<CTrackManiaNetwork>(app.Network);
+    if (network !is null && network.PlayerInfo !is null)
+        localLogin = network.PlayerInfo.Login;
+    uint time = 0;
+    for (uint i = 0; i < replay.Ghosts.Length; i++) {
+        auto ghost = replay.Ghosts[i];
+        if (ghost is null || ghost.RaceTime == 0 || ghost.RaceTime == MAX_UINT) continue;
+        if (localLogin == "" || ghost.GhostLogin == "") {
+            if (replay.Ghosts.Length != 1) continue;
+        } else if (ghost.GhostLogin != localLogin) continue;
+        time = ghost.RaceTime;
+        break;
+    }
+    if (time == 0) return false;
     g_State.runFinished = false;
-    return true;
 #endif
+    g_State.alreadyAdded = true;
+    finishTime = time;
+    return true;
 }

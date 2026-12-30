@@ -1,132 +1,93 @@
-// Personal best fetching (per-engine). Keeps g_State.personalBestTime current
-// so UI and delta logic always know the latest PB without touching history.
-
+// Personal records come from the engine. No HTTP or lookups on slider changes.
 #if MP4
+void CancelPersonalBestFetch() { }
 
 void RefreshPersonalBestForCurrentMap() {
-    string mapUid = g_State.mapUid;
-    if (mapUid == "")
-        return;
-
-    uint pb;
-    if (TryFetchPersonalBest(mapUid, pb))
-        SetPersonalBestTime(pb);
-}
-
-bool TryFetchPersonalBest(const string &in mapUid, uint &out pbTime) {
-    pbTime = uint(-1);
     auto app = GetGameApp();
-    if (app is null || app.Network is null)
-        return false;
-
-    CTrackManiaNetwork@ network = cast<CTrackManiaNetwork>(app.Network);
-    if (network is null)
-        return false;
-
-    if (network.TmRaceRules !is null && network.TmRaceRules.ScoreMgr !is null) {
-        CGameScoreAndLeaderBoardManagerScript@ scoreMgr = network.TmRaceRules.ScoreMgr;
-        if (scoreMgr is null)
-            return false;
-
-        uint record = scoreMgr.Map_GetRecord(network.PlayerInfo.Id, mapUid, "");
-        if (record == 0 || record == uint(-1))
-            return false;
-
-        pbTime = record;
-        return true;
+    if (app is null || g_State.mapUid == "") return;
+    auto network = cast<CTrackManiaNetwork>(app.Network);
+    if (network !is null && network.PlayerInfo !is null && network.TmRaceRules !is null
+        && network.TmRaceRules.ScoreMgr !is null) {
+        uint record = network.TmRaceRules.ScoreMgr.Map_GetRecord(network.PlayerInfo.Id, g_State.mapUid, "");
+        if (record != 0 && record != MAX_UINT) {
+            AcceptGameBest(record);
+            return;
+        }
     }
-
-    // Fallback to session PB when on servers.
-    pbTime = GetSessionPersonalBest();
-    return pbTime != MAX_UINT;
+    AcceptGameBest(GetSessionPersonalBest());
 }
-
-void ProcessTurboPersonalBestFetch() { }
-
 #elif TURBO
+string g_PendingPBMap = "";
+uint64 g_PBDeadline = 0;
+uint64 g_NextPBPoll = 0;
+bool g_PBRequested = false;
+bool g_PBPlayerReady = false;
 
-const uint TURBO_PB_FETCH_MAX_ATTEMPTS = 200;
-bool g_TurboPbFetchActive = false;
-string g_TurboPbFetchMapUid = "";
-uint g_TurboPbFetchAttempts = 0;
-
-void RefreshPersonalBestForCurrentMap() {
-    string mapUid = g_State.mapUid;
-    if (mapUid == "")
-        return;
-
-    uint pb;
-    if (TryFetchPersonalBest(mapUid, pb)) {
-        SetPersonalBestTime(pb);
-        g_TurboPbFetchActive = false;
-        return;
-    }
-
-    // Fallback: query DataMgr and poll each frame for Solo_BestGhost.
-    auto app = GetGameApp();
-    if (app is null || app.Network is null)
-        return;
-
-    CTrackManiaNetwork@ network = cast<CTrackManiaNetwork>(app.Network);
-    if (network is null || network.TmRaceRules is null || network.TmRaceRules.DataMgr is null)
-        return;
-
-    CGameDataManagerScript@ dataMgr = network.TmRaceRules.DataMgr;
-    dataMgr.RetrieveRecordsNoMedals(mapUid, network.PlayerInfo.Id);
-
-    g_TurboPbFetchActive = true;
-    g_TurboPbFetchMapUid = mapUid;
-    g_TurboPbFetchAttempts = 0;
+void CancelPersonalBestFetch() {
+    g_PendingPBMap = "";
+    g_PBRequested = false;
+    g_PBPlayerReady = false;
 }
 
+void RefreshPersonalBestForCurrentMap() {
+    CancelPersonalBestFetch();
+    if (g_State.mapUid == "") return;
+    g_PendingPBMap = g_State.mapUid;
+    g_NextPBPoll = Time::Now;
+    g_PBDeadline = Time::Now + 30000;
+}
+
+// The shared manager may still be busy with a previous request. Wait for
+// readiness both before issuing ours and before inspecting the result.
 void ProcessTurboPersonalBestFetch() {
-    if (!g_TurboPbFetchActive)
-        return;
-
-    if (g_State.mapUid != g_TurboPbFetchMapUid) {
-        g_TurboPbFetchActive = false;
+    if (g_PendingPBMap == "") return;
+    if (!S_Enabled || g_PendingPBMap != g_State.mapUid || Time::Now >= g_PBDeadline) {
+        CancelPersonalBestFetch();
         return;
     }
-
+    if (Time::Now < g_NextPBPoll) return;
+    g_NextPBPoll = Time::Now + 100;
+    // Turbo exposes Challenge well before the player joins. DataMgr can
+    // report success with no solo record during that player's first frames.
+    if (!g_PBPlayerReady) {
+        if (GetPlayer() is null) return;
+        g_PBPlayerReady = true;
+        g_NextPBPoll = Time::Now + 750;
+        g_PBDeadline = Time::Now + 5000;
+        return;
+    }
     auto app = GetGameApp();
-    if (app is null || app.Network is null) {
-        g_TurboPbFetchActive = false;
+    if (app is null || app.CurrentPlayground is null) return;
+    if (!g_PBRequested) {
+        uint best = GetSessionPersonalBest();
+        if (best != 0 && best != MAX_UINT) {
+            AcceptGameBest(best);
+            CancelPersonalBestFetch();
+            return;
+        }
+    }
+    auto network = cast<CTrackManiaNetwork>(app.Network);
+    if (network is null || network.PlayerInfo is null || network.TmRaceRules is null) return;
+    auto dataMgr = network.TmRaceRules.DataMgr;
+    if (dataMgr is null || !dataMgr.Ready) return;
+    if (!g_PBRequested) {
+        dataMgr.RetrieveRecordsNoMedals(g_PendingPBMap, network.PlayerInfo.Id);
+        g_PBRequested = true;
         return;
     }
 
-    CTrackManiaNetwork@ network = cast<CTrackManiaNetwork>(app.Network);
-    if (network is null || network.TmRaceRules is null || network.TmRaceRules.DataMgr is null) {
-        g_TurboPbFetchActive = false;
+    // Ready also covers cancelled and failed requests, which may leave old records.
+    if (int(dataMgr.LatestResult) != 3) { // EResult::Finished_Ok
+        CancelPersonalBestFetch();
         return;
     }
-
-    CGameDataManagerScript@ dataMgr = network.TmRaceRules.DataMgr;
     for (uint i = 0; i < dataMgr.Records.Length; i++) {
         auto rec = dataMgr.Records[i];
-        if (rec.GhostName != "Solo_BestGhost")
+        if (rec is null || rec.GhostName != "Solo_BestGhost" || rec.Time == 0 || rec.Time == MAX_UINT)
             continue;
-
-        uint recordTime = uint(rec.Time);
-        SetPersonalBestTime(recordTime);
-        g_TurboPbFetchActive = false;
-        return;
+        AcceptGameBest(rec.Time);
+        break;
     }
-
-    g_TurboPbFetchAttempts++;
-    if (g_TurboPbFetchAttempts > TURBO_PB_FETCH_MAX_ATTEMPTS) {
-        Log("PB fetch could not load Turbo record for map " + g_TurboPbFetchMapUid);
-        g_TurboPbFetchActive = false;
-    }
+    CancelPersonalBestFetch();
 }
-
-bool TryFetchPersonalBest(const string &in mapUid, uint &out pbTime) {
-    pbTime = GetSessionPersonalBest();
-    return pbTime != MAX_UINT;
-}
-
-#else
-
-void RefreshPersonalBestForCurrentMap() { }
-void ProcessTurboPersonalBestFetch() { }
-
 #endif

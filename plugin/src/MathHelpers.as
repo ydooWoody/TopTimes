@@ -1,15 +1,5 @@
 // MathHelpers.as – utility functions used by stats UI.
 
-int GetDuplicateCount(const uint[] &in arr) {
-    if (arr.Length < 2) return 0;
-
-    int dupes = 0;
-    for (uint i = 1; i < arr.Length; i++)
-        if (arr[i] == arr[i-1])
-            dupes++;
-    return dupes;
-}
-
 uint GetAverage(const uint[] &in arr) {
     if (arr.Length == 0) return 0;
 

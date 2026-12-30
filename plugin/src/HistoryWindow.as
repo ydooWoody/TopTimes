@@ -63,69 +63,59 @@ void RenderHistoryWindow() {
         return;
     }
 
-    // Header
-    string mapKey = g_State.mapUid;
-    string displayName = EscapeManiaFormatting(GetCurrentMapName());
-    string author = GetCurrentMapAuthor();
-    string header = "Map: " + displayName;
-    if (author != "") header += " by " + author;
-    header += " @ " + GetCurrentTitleId();
-    UI::Text(header);
-
+    UI::Text(Text::StripFormatCodes(GetCurrentMapName()));
+    string author = Text::StripFormatCodes(GetCurrentMapAuthor());
+    UI::TextDisabled((author == "" ? "" : author + "  |  ") + GetCurrentTitleId());
     UI::Separator();
 
-    // Load history JSON for this map
-    Json::Value root = LoadHistory(mapKey);
-    if (root is null || !root.HasKey("history") || root["history"].GetType() != Json::Type::Array) {
+    // Never open the map file from the window, including on empty or invalid maps.
+    Json::Value@ arr = g_HistoryView.entries;
+    if (g_HistoryView.mapUid != g_State.mapUid || arr is null) {
         UI::Text("No history saved for this map.");
         UI::End();
         return;
     }
 
-    Json::Value arr = root["history"];
-    uint total = arr.Length;
-
-    UI::Text("Total entries: " + tostring(total));
+    UI::Text("Total entries: " + tostring(arr.Length));
+    if (S_HistoryOnlyCurrentSession)
+        UI::TextDisabled("Current session: " + tostring(g_HistoryView.sessionRows.Length));
     UI::Separator();
 
-    // Filters
-    bool hasSessionFilter = (total > 0);
-    uint shown = 0;
-    const uint maxEntries = (S_HistoryMaxEntries > 0 ? S_HistoryMaxEntries : uint(0xFFFFFFFF));
-
-    // Draw newest -> oldest
-    for (int i = int(arr.Length) - 1; i >= 0; i--) {
-        Json::Value e = arr[i];
-        if (e is null || e.GetType() != Json::Type::Object)
-            continue;
-
-        uint sess = e.HasKey("session")  ? uint(e["session"])  : 0;
-        uint run  = e.HasKey("runIndex") ? uint(e["runIndex"]) : 0;
-        uint t    = e.HasKey("time")     ? uint(e["time"])     : 0;
-        uint ts   = e.HasKey("ts")       ? uint(e["ts"])       : 0;
-        string src = e.HasKey("source") ? string(e["source"]) : "finish";
-
-        if (S_HistoryOnlyCurrentSession && hasSessionFilter && sess != g_State.sessionId)
-            continue;
-
-        // ts is stored as seconds since epoch
-        string tsStr = FormatHistoryTimestamp(ts);
-        string line = FormatTime(t)
-            + "  |  Sess " + tostring(sess)
-            + "  |  Run "  + tostring(run)
-            + "  |  " + src
-            + "  |  " + tsStr;
-
-        UI::Text(line);
-
-        shown++;
-        if (shown >= maxEntries)
-            break;
-    }
-
-    if (shown == 0) {
-        UI::Text("No history entries match the current filters.");
-    }
+    if (S_HistoryOnlyCurrentSession)
+        DrawHistoryRows(arr, g_HistoryView.sessionRows);
+    else
+        DrawHistoryRows(arr, g_HistoryView.rows);
 
     UI::End();
+}
+
+void DrawHistoryRows(Json::Value@ arr, const uint[] &in rows) {
+    uint count = rows.Length;
+    if (S_HistoryMaxEntries > 0 && count > S_HistoryMaxEntries)
+        count = S_HistoryMaxEntries;
+    if (count == 0) {
+        UI::TextDisabled(arr.Length == 0 ? "No logged finishes yet." : "No finishes this session.");
+        return;
+    }
+
+    // Keep the entire filtered list scrollable, formatting only visible rows.
+    UI::ListClipper clipper;
+    clipper.Begin(int(count));
+    while (clipper.Step()) {
+        for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; i++) {
+            uint index = rows[rows.Length - 1 - uint(i)];
+            Json::Value@ e = arr[index];
+            uint sess = HistoryNumber(e, "session");
+            uint run  = HistoryNumber(e, "runIndex");
+            uint t    = HistoryNumber(e, "time");
+            uint ts   = HistoryNumber(e, "ts");
+            Json::Value@ tag = e.Get("source");
+            string src = tag !is null && tag.GetType() == Json::Type::String ? string(tag) : "finish";
+            UI::Text(FormatTime(t)
+                + "  |  Session " + tostring(sess)
+                + "  |  Run "  + tostring(run)
+                + "  |  " + src.Replace("\n", " ").Replace("\r", " ")
+                + "  |  " + FormatHistoryTimestamp(ts));
+        }
+    }
 }
